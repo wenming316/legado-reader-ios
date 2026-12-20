@@ -1,0 +1,160 @@
+name: Build Legado Reader iOS IPA (unsigned, for self-signing)
+
+# 手动触发；触发时 body 只传 {"ref":"main"}（不要多传 inputs）
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Bundle ID（留空用上游 com.epiboly.legado；自签可自定义）"
+        required: false
+        default: ""
+      deployment_target:
+        description: "最低 iOS 版本"
+        required: false
+        default: "16.6"
+
+permissions:
+  contents: read
+
+env:
+  IPA_NAME: LegadoReader-unsigned
+
+jobs:
+  build:
+    # 沉淀验证：macos-15 是稳定 runner（Intel，默认 Xcode 16.4 + iOS SDK）
+    # 规避 macos-14(ARM 秒取消) / macos-13(排队) / macOS 26(未验证)
+    runs-on: macos-15
+    timeout-minutes: 75
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---------- 1. 配置工程 ----------
+      - name: Configure iOS project (16.6 / Universal / no-sign)
+        env:
+          APP_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+          ios_DEPLOYMENT_TARGET: ${{ github.event.inputs.deployment_target || '16.6' }}
+          APP_BUILD: ${{ github.run_number }}
+        run: node scripts/configure-ios.mjs
+
+      # ---------- 2. 选择 Xcode ----------
+      - name: Select Xcode 16.4
+        run: |
+          X="/Applications/Xcode_16.4.app"
+          if [ ! -d "$X" ]; then
+            X="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
+          fi
+          echo "Using: $X"
+          sudo xcode-select -s "$X/Contents/Developer"
+          sudo xcodebuild -license accept || true
+          xcodebuild -version
+
+      - name: Resolve SwiftPM dependencies
+        # 沉淀：构建前必须先解析 SPM 依赖，否则云端拉不到
+        run: xcodebuild -resolvePackageDependencies -project Legado.xcodeproj -scheme Legado
+
+      - name: Verify scheme
+        run: xcodebuild -list -project Legado.xcodeproj
+
+      # ---------- 3. Archive（不签名）----------
+      # 日志重定向到文件：失败时 tail，且作为 artifact 上传（真实错误在这里）
+      - name: Archive unsigned app
+        env:
+          DEPLOY_TARGET: ${{ github.event.inputs.deployment_target || '16.6' }}
+          BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+        run: |
+          set -o pipefail
+          EXTRA=""
+          if [ -n "$BUNDLE_ID" ]; then EXTRA="PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID"; fi
+          xcodebuild archive \
+            -project Legado.xcodeproj \
+            -scheme Legado \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Legado.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/derived" \
+            IPHONEOS_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
+            $EXTRA \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=YES \
+            LD_RUNPATH_SEARCH_PATHS='$(inherited) @executable_path/Frameworks @loader_path/Frameworks' \
+            SWIFT_EMIT_LOC_STRINGS=NO \
+            > "$RUNNER_TEMP/archive.log" 2>&1 || {
+              echo "===== archive FAILED, tail log ====="
+              tail -n 300 "$RUNNER_TEMP/archive.log"
+              exit 1
+            }
+          echo "===== archive OK, last 20 lines ====="
+          tail -n 20 "$RUNNER_TEMP/archive.log"
+
+      - name: Upload archive log (always, for diagnosis)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-log
+          path: ${{ runner.temp }}/archive.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # ---------- 4. 打包 IPA（ditto 保留符号链接与资源）----------
+      - name: Pack unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/Legado.xcarchive/Products/Applications/Legado.app"
+          if [ ! -d "$APP" ]; then
+            echo "找不到 $APP"; find "$RUNNER_TEMP/Legado.xcarchive" -name "*.app" -maxdepth 8; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/payload/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          cd "$RUNNER_TEMP/payload"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/${IPA_NAME}.ipa"
+          shasum -a 256 "$RUNNER_TEMP/${IPA_NAME}.ipa" | tee "$RUNNER_TEMP/${IPA_NAME}.ipa.sha256"
+          ls -lh "$RUNNER_TEMP/${IPA_NAME}.ipa"
+
+      # ---------- 5. 内联验收（沉淀：MinimumOSVersion 必须 == 16.6）----------
+      - name: Verify IPA
+        env:
+          DEPLOY_TARGET: ${{ github.event.inputs.deployment_target || '16.6' }}
+        run: |
+          IPA="$RUNNER_TEMP/${IPA_NAME}.ipa"
+          VDIR="$RUNNER_TEMP/verify"
+          mkdir -p "$VDIR" && cd "$VDIR"
+          unzip -tq "$IPA" >/dev/null || { echo "ZIP CRC 校验失败"; exit 1; }
+          unzip -oq "$IPA"
+          APPDIR=$(find Payload -maxdepth 1 -type d -name "*.app" | head -1)
+          EXE=$(python3 -c "import plistlib; print(plistlib.load(open('$APPDIR/Info.plist','rb')).get('CFBundleExecutable'))")
+          APPBIN="$APPDIR/$EXE"
+          echo "App: $APPDIR"
+          echo "Bin: $APPBIN"
+          python3 - "$APPDIR/Info.plist" "$DEPLOY_TARGET" <<'PY'
+          import plistlib, sys
+          plist, dep = sys.argv[1], sys.argv[2]
+          d = plistlib.load(open(plist, 'rb'))
+          minos = d.get('MinimumOSVersion')
+          print('MinimumOSVersion:', minos)
+          print('CFBundleIdentifier:', d.get('CFBundleIdentifier'))
+          print('CFBundleShortVersionString:', d.get('CFBundleShortVersionString'))
+          assert minos == dep, f"最低系统不符: {minos} != {dep}"
+          print('INFOPLIST CHECK OK')
+          PY
+          file "$APPBIN" | grep -q "arm64" || { echo "非 arm64 架构"; file "$APPBIN"; exit 1; }
+          SZ=$(stat -c%s "$IPA" 2>/dev/null || stat -f%z "$IPA")
+          echo "IPA size: $SZ bytes"
+          [ "$SZ" -gt 1000000 ] || { echo "IPA 过小"; exit 1; }
+          echo "IPA VERIFY OK"
+
+      # ---------- 6. 上传产物 ----------
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegadoReader-unsigned-IPA
+          path: |
+            ${{ runner.temp }}/${{ env.IPA_NAME }}.ipa
+            ${{ runner.temp }}/${{ env.IPA_NAME }}.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
