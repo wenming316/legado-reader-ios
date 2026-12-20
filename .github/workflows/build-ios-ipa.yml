@@ -39,11 +39,16 @@ jobs:
         run: node scripts/configure-ios.mjs
 
       # ---------- 2. 选择 Xcode ----------
-      - name: Select Xcode 16.4
+      # 上游 CI 用 Xcode 27 (Swift 6.3)；源码含 isolated deinit (SE-0371, Swift 6.2+)
+      # macos-15 runner 预装最高 Xcode 26.3 (Swift 6.2)，满足该特性且比 macos-26 runner 稳定
+      - name: Select Xcode 26.3
         run: |
-          X="/Applications/Xcode_16.4.app"
+          X="/Applications/Xcode_26.3.app"
           if [ ! -d "$X" ]; then
-            X="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)"
+            X="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -1)"
+          fi
+          if [ ! -d "$X" ]; then
+            X="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
           fi
           echo "Using: $X"
           sudo xcode-select -s "$X/Contents/Developer"
