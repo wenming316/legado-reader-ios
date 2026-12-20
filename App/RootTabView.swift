@@ -235,6 +235,7 @@ private struct BookshelfView: View {
     private enum ShelfTool { case search, downloads, files }
     @State private var shelfTool: ShelfTool?
     @State private var showsLocalImporter = false
+    @State private var showsWebDAVLibrary = false
     @State private var pendingLocalFiles: [LocalBookImportFile] = []
     @State private var selectedGroupID: Int64?
     @State private var smartFilter = BookshelfSmartFilter.all
@@ -407,6 +408,10 @@ private struct BookshelfView: View {
             }
             .environmentObject(library)
         }
+        .sheet(isPresented: $showsWebDAVLibrary) {
+            WebDAVLibraryView()
+                .environmentObject(library)
+        }
         .sheet(isPresented: $showsGroupManager) {
             BookGroupManagerView()
                 .environmentObject(library)
@@ -532,6 +537,7 @@ private struct BookshelfView: View {
                 Button("书架正文搜索", systemImage: "text.magnifyingglass") { shelfTool = .search }
                 Button("整书离线", systemImage: "arrow.down.circle") { shelfTool = .downloads }
                 Button("本地书", systemImage: "plus") { showsLocalImporter = true }
+                Button("WebDAV 书库", systemImage: "icloud.and.arrow.down") { showsWebDAVLibrary = true }
                 Button("书架分组", systemImage: "rectangle.3.group") { showsGroupManager = true }
                 Toggle("显示智能筛选", isOn: $showSmartFilters)
                     .accessibilityIdentifier("bookshelf.showSmartFilters")
@@ -2660,6 +2666,173 @@ private struct ReadingPreferencesView: View {
         VStack {
             ReadingLabeledContent(title, value: String(Int(value.wrappedValue)))
             Slider(value: value, in: 0...100, step: 1)
+        }
+    }
+}
+
+// MARK: - WebDAV 书库：扫描网盘目录，勾选书籍导入书架后点击即读
+
+struct WebDAVLibraryView: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var library: BookLibraryModel
+    @StateObject private var model = WebDAVLibraryModel()
+    @State private var showsConfig = false
+
+    var body: some View {
+        ReadingNavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        Image(systemName: "icloud.and.arrow.down")
+                            .font(.title2)
+                            .foregroundStyle(ReadingTheme.accent)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("从 WebDAV 书库导入").font(.headline)
+                            Text("扫描网盘内的 epub / txt 书籍，生成书目后勾选导入书架，点击即可阅读。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section {
+                    Button {
+                        showsConfig = true
+                    } label: {
+                        HStack {
+                            Label("服务器设置", systemImage: "server.rack")
+                            Spacer()
+                            Text(model.isConfigured ? "已配置" : "未配置")
+                                .font(.caption).foregroundStyle(model.isConfigured ? ReadingTheme.accent : .secondary)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                    }
+                    Button {
+                        Task { await model.scan() }
+                    } label: {
+                        Label(model.isScanning ? "正在扫描…" : "扫描书库目录", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(model.isScanning || model.isImporting || !model.isConfigured)
+                } footer: {
+                    Text("书库目录留空表示扫描网盘根目录；开启“包含子目录”可递归扫描并按文件夹分类。")
+                }
+
+                if !model.entries.isEmpty {
+                    Section {
+                        HStack {
+                            Button("全选") { model.selectAll() }
+                            Button("取消全选") { model.selectNone() }
+                            Spacer()
+                            Text("已选 \(model.selectedIDs.count)/\(model.entries.count)")
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.subheadline)
+
+                        ForEach(model.groupedEntries, id: \.folder) { group in
+                            Section(group.folder) {
+                                ForEach(group.books) { entry in
+                                    bookRow(entry)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("书目（\(model.entries.count) 本）")
+                    }
+                } else if !model.isScanning {
+                    Section {
+                        ReadingUnavailableView("还没有扫描书目", systemImage: "books.vertical",
+                                               description: Text("配置服务器后点“扫描书库目录”。"))
+                    }
+                }
+
+                if let message = model.statusMessage {
+                    Section {
+                        Label(message, systemImage: model.statusIsError ? "exclamationmark.triangle" : "checkmark.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(model.statusIsError ? ReadingTheme.coral : ReadingTheme.accent)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .navigationTitle("WebDAV 书库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入 \(model.selectedIDs.count) 本") {
+                        Task { await model.importSelected(into: library) }
+                    }
+                    .disabled(model.selectedIDs.isEmpty || model.isImporting || model.isScanning)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if model.isImporting || model.isScanning {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(model.progressText).font(.caption).lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .background(.bar)
+                }
+            }
+            .sheet(isPresented: $showsConfig) { webdavConfigView }
+        }
+    }
+
+    @ViewBuilder
+    private func bookRow(_ entry: WebDAVBookEntry) -> some View {
+        Button { model.toggle(entry) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: model.selectedIDs.contains(entry.id) ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(model.selectedIDs.contains(entry.id) ? ReadingTheme.accent : .secondary)
+                    .imageScale(.large)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.name).foregroundStyle(.primary).lineLimit(2)
+                    HStack(spacing: 8) {
+                        Text(entry.displaySize)
+                        if let date = entry.lastModified {
+                            Text(date.formatted(date: .abbreviated, time: .omitted))
+                        }
+                        Text((entry.name as NSString).pathExtension.uppercased())
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var webdavConfigView: some View {
+        ReadingNavigationStack {
+            List {
+                Section("WebDAV 服务器") {
+                    TextField("服务器地址", text: $model.settings.serverURL)
+                        .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
+                    TextField("书库目录（可留空）", text: $model.settings.remoteDirectory)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("账号", text: $model.settings.username)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("密码 / 应用专用密码", text: $model.password)
+                    Toggle("包含子目录（递归扫描）", isOn: $model.settings.recursive)
+                } footer: {
+                    Text("示例：https://dav.jianguoyun.com/dav/ 或 http://192.168.1.10:5006/。密码保存在钥匙串，与云备份共用。")
+                }
+                Section {
+                    Button("保存并返回") {
+                        _ = model.persistConfiguration()
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle("服务器设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            }
         }
     }
 }

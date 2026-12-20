@@ -8,6 +8,7 @@ enum AppIdentity {
 }
 
 struct AboutView: View {
+    @State private var showsReleaseNotes = false
     private var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? AppIdentity.name }
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
     private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
@@ -27,7 +28,18 @@ struct AboutView: View {
                     Text("兼容阅读书源的 iOS 阅读应用")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 16)
-                ReadingLabeledContent("版本", value: version)
+                Button { showsReleaseNotes = true } label: {
+                    HStack {
+                        Text("版本")
+                        Spacer()
+                        Text(version).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("版本 \(version)，点击查看更新说明")
+                .accessibilityIdentifier("about.version")
                 ReadingLabeledContent("构建", value: build)
                 ReadingLabeledContent("系统", value: "iOS \(UIDevice.current.systemVersion)")
                 ReadingShareLink(item: diagnosticSummary) { Label("分享版本信息", systemImage: "square.and.arrow.up") }
@@ -70,6 +82,77 @@ struct AboutView: View {
         }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showsReleaseNotes) { ReleaseNotesView() }
+    }
+}
+
+/// 内置更新说明：点击“关于”页的版本号即可查看。
+private struct ReleaseNotesView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private struct Release: Identifiable {
+        let version: String
+        let date: String
+        let build: String
+        let notes: [String]
+        var id: String { version }
+    }
+
+    private let releases: [Release] = [
+        Release(
+            version: "0.2.0", date: "2026-12-21", build: "42",
+            notes: [
+                "新增 WebDAV 书库：在书架右上角菜单点「WebDAV 书库」，填写服务器地址、目录、账号和密码后即可扫描网盘。",
+                "支持扫描目录下全部 epub / txt 书籍，可递归子目录并按文件夹分门别类展示书目。",
+                "勾选书籍一键导入书架，自动生成章节目录，点击即可直接阅读；导入前按文件名去重，避免重复添加。",
+                "书库密码保存在系统钥匙串，与云备份共用一套 WebDAV 凭据。"
+            ]
+        ),
+        Release(
+            version: "0.1.26", date: "2026-12-18", build: "41",
+            notes: [
+                "修复朗读定时停止超时仍继续播放的问题，定时立即生效。",
+                "快速连续点击或使用外设翻页时平滑加速翻页动画。",
+                "强化 iOS / iPadOS 15 兼容层对弹窗退出阶段的防护。"
+            ]
+        ),
+        Release(
+            version: "0.1.25", date: "2026-12-16", build: "40",
+            notes: [
+                "阅读设置和外观面板在半屏时可直接滚动。",
+                "修复本地 EPUB 点击右边缘误开菜单的问题，新增点击区域与翻页动画设置。",
+                "优化横向滑动和仿真翻页的流畅度。"
+            ]
+        )
+    ]
+
+    var body: some View {
+        ReadingNavigationStack {
+            List {
+                ForEach(releases) { release in
+                    Section {
+                        ForEach(release.notes, id: \.self) { note in
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(ReadingTheme.accent)
+                                    .padding(.top, 6)
+                                Text(note).font(.subheadline).textSelection(.enabled)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("版本 \(release.version)")
+                            Spacer()
+                            Text("\(release.date) · 构建 \(release.build)").font(.caption)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("更新说明")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
     }
 }
 

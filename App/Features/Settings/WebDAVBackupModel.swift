@@ -519,3 +519,311 @@ final class ReaderProgressSync: ObservableObject {
         return true
     }
 }
+
+// MARK: - WebDAV 书库（扫描网盘目录生成书目，勾选导入后可点击直接阅读）
+
+/// WebDAV 网盘中的一个远端文件条目（书或子目录）。
+struct WebDAVBookEntry: Identifiable, Hashable, Sendable {
+    let id: String                 // 去重标识：绝对 URL
+    let name: String               // 文件名（含扩展名）
+    let href: String               // 服务器原始 href（保留百分号编码）
+    let downloadURL: URL           // 可直接 GET 的绝对地址
+    let isDirectory: Bool
+    let sizeBytes: Int64
+    let lastModified: Date?
+    let relativePath: String       // 相对书库根目录的路径，用于分门别类
+
+    /// 只有 epub / txt 是可导入阅读的书籍（与本地书支持格式一致）。
+    var isSupportedBook: Bool {
+        guard !isDirectory else { return false }
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ext == "epub" || ext == "txt"
+    }
+
+    var displaySize: String {
+        guard sizeBytes > 0 else { return "—" }
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: sizeBytes)
+    }
+}
+
+enum WebDAVLibraryError: LocalizedError, Sendable {
+    case invalidAddress(String)
+    case unauthorized
+    case notFound(String)
+    case unexpectedStatus(Int)
+    case malformedListing
+    case notAFile
+    case emptySelection
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAddress(let detail):
+            return "WebDAV 地址无效：\(detail)"
+        case .unauthorized:
+            return "WebDAV 认证失败，请检查账号或应用专用密码"
+        case .notFound(let path):
+            return "远端目录不存在：\(path)"
+        case .unexpectedStatus(let code):
+            return "WebDAV 请求失败（HTTP \(code)）"
+        case .malformedListing:
+            return "无法解析 WebDAV 返回的目录列表"
+        case .notAFile:
+            return "该条目不是可下载的文件"
+        case .emptySelection:
+            return "请先勾选要导入的书籍"
+        }
+    }
+}
+
+/// Namespace 容错解析 WebDAV `PROPFIND` 的 `multistatus`，返回目录下所有
+/// 文件与子目录（兼容 D:/d:/DAV:/默认命名空间，覆盖坚果云、Nextcloud、
+/// ownCloud、AList、群晖、Caddy、Apache mod_dav 等）。
+enum WebDAVLibraryParser {
+    static func parse(_ data: Data, root: URL) throws -> [WebDAVBookEntry] {
+        let delegate = ParserDelegate(root: root)
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        guard parser.parse(), delegate.isMultistatus else {
+            throw WebDAVLibraryError.malformedListing
+        }
+        return delegate.entries
+    }
+
+    private final class ParserDelegate: NSObject, XMLParserDelegate {
+        let root: URL
+        var entries: [WebDAVBookEntry] = []
+        private(set) var isMultistatus = false
+        private var sawRoot = false
+        private var inResponse = false
+        private var buffer = ""
+        private var href = ""
+        private var contentLength: Int64 = 0
+        private var lastModified: Date?
+        private var isCollection = false
+
+        init(root: URL) { self.root = root }
+
+        private static func localName(_ qualified: String) -> String {
+            if let colon = qualified.lastIndex(of: ":") {
+                return String(qualified[qualified.index(after: colon)...]).lowercased()
+            }
+            return qualified.lowercased()
+        }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let name = Self.localName(elementName)
+            if !sawRoot {
+                sawRoot = true
+                isMultistatus = name == "multistatus"
+            }
+            if name == "response" {
+                inResponse = true
+                href = ""
+                contentLength = 0
+                lastModified = nil
+                isCollection = false
+            } else if inResponse {
+                if name == "collection" { isCollection = true }
+                buffer = ""
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            guard inResponse else { return }
+            buffer += string
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?) {
+            let name = Self.localName(elementName)
+            guard inResponse else { return }
+            let value = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch name {
+            case "href":
+                href = value
+            case "getcontentlength":
+                if let bytes = Int64(value), bytes >= 0 { contentLength = bytes }
+            case "getlastmodified":
+                lastModified = Self.parseDate(value)
+            case "response":
+                finalizeResponse()
+                inResponse = false
+            default:
+                break
+            }
+            buffer = ""
+        }
+
+        private func finalizeResponse() {
+            guard !href.isEmpty else { return }
+            let absolute = Self.absoluteURL(for: href, base: root)
+            // 跳过目录自身（根响应），只保留其下的条目。
+            guard let absolute, absolute.absoluteString != root.absoluteString else { return }
+            let decoded = absolute.absoluteString.removingPercentEncoding ?? absolute.absoluteString
+            let name = (decoded as NSString).lastPathComponent
+            guard !name.isEmpty else { return }
+            let relative = Self.relativePath(of: absolute, root: root)
+            entries.append(WebDAVBookEntry(
+                id: absolute.absoluteString,
+                name: name,
+                href: href,
+                downloadURL: absolute,
+                isDirectory: isCollection || href.hasSuffix("/"),
+                sizeBytes: contentLength,
+                lastModified: lastModified,
+                relativePath: relative
+            ))
+        }
+
+        private static func absoluteURL(for href: String, base: URL) -> URL? {
+            if let full = URL(string: href), full.scheme != nil, full.host != nil { return full }
+            return URL(string: href, relativeTo: base)?.absoluteURL
+        }
+
+        private static func relativePath(of url: URL, root: URL) -> String {
+            let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            guard url.path.hasPrefix(rootPath) else { return "" }
+            return String(url.path.dropFirst(rootPath.count))
+        }
+
+        private static func parseDate(_ raw: String) -> Date? {
+            guard !raw.isEmpty else { return nil }
+            for format in [
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "EEEE, dd-MMM-yy HH:mm:ss zzz",
+                "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"
+            ] {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = format
+                if let date = formatter.date(from: raw) { return date }
+            }
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = iso.date(from: raw) { return date }
+            iso.formatOptions = [.withInternetDateTime]
+            return iso.date(from: raw)
+        }
+    }
+}
+
+/// 独立的 WebDAV 书库客户端：扫描网盘目录（可递归子目录）生成书目，
+/// 并把选中的书下载到本地临时文件供 BookLibraryModel 导入书架。
+/// 备份/进度同步仍使用原有的 WebDAVClient，两者互不干扰。
+struct WebDAVLibraryClient: Sendable {
+    private static let propfindBody = Data("""
+    <?xml version="1.0" encoding="utf-8"?>
+    <d:propfind xmlns:d="DAV:">
+      <d:prop>
+        <d:resourcetype/>
+        <d:getcontentlength/>
+        <d:getlastmodified/>
+      </d:prop>
+    </d:propfind>
+    """.utf8)
+
+    private let session: URLSession
+
+    init() {
+        session = URLSession(configuration: .ephemeral)
+    }
+
+    /// 扫描书库根目录，recursive=true 时递归所有子目录。
+    func listBooks(credentials: WebDAVCredentials, recursive: Bool) async throws -> [WebDAVBookEntry] {
+        let endpoint = try WebDAVEndpoint(serverURL: credentials.serverURL, remoteDirectory: credentials.remoteDirectory)
+        let root = endpoint.directoryURL
+        let collected = try await walk(url: root, root: root, credentials: credentials,
+                                       recursive: recursive, depth: 0, visited: [])
+        // 只保留可阅读的书籍，按相对路径排序以便分门别类。
+        return collected
+            .filter { $0.isSupportedBook }
+            .sorted { lhs, rhs in
+                if lhs.relativePath != rhs.relativePath { return lhs.relativePath < rhs.relativePath }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+    }
+
+    /// 递归返回条目集合；visited 用值传递（Set 为值类型），避免 inout 跨 await，
+    /// 满足 Swift 6 严格并发要求。
+    private func walk(url: URL, root: URL, credentials: WebDAVCredentials, recursive: Bool,
+                      depth: Int, visited: Set<String>) async throws -> [WebDAVBookEntry] {
+        guard depth <= 8, !visited.contains(url.absoluteString) else { return [] }
+        try Task.checkCancellation()
+        var nextVisited = visited
+        nextVisited.insert(url.absoluteString)
+        let data = try await propfind(url: url, credentials: credentials, depth: "1")
+        let entries = try WebDAVLibraryParser.parse(data, root: root)
+        guard recursive else { return entries }
+        var result = entries
+        for directory in entries where directory.isDirectory {
+            let nested = try await walk(url: directory.downloadURL, root: root, credentials: credentials,
+                                        recursive: true, depth: depth + 1, visited: nextVisited)
+            result.append(contentsOf: nested)
+        }
+        return result
+    }
+
+    /// 下载一本书到本地临时文件，返回带正确扩展名的 URL。
+    func download(entry: WebDAVBookEntry, credentials: WebDAVCredentials) async throws -> URL {
+        guard !entry.isDirectory else { throw WebDAVLibraryError.notAFile }
+        var request = makeRequest(method: "GET", url: entry.downloadURL, credentials: credentials)
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        let (tempURL, response) = try await session.download(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw WebDAVLibraryError.unexpectedStatus(0)
+        }
+        guard http.statusCode == 200 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            if http.statusCode == 401 || http.statusCode == 403 { throw WebDAVLibraryError.unauthorized }
+            throw WebDAVLibraryError.unexpectedStatus(http.statusCode)
+        }
+        // 保留原始书名作为文件名，导入书架后书名即正确显示；LocalFileService
+        // 会自动为同名文件加序号，无需担心冲突。
+        let safeName = Self.safeFileName(entry.name)
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("webdav-import-\(UUID().uuidString)")
+            .appendingPathComponent(safeName)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        return destination
+    }
+
+    /// 去除文件名中的路径分隔符与控制字符，避免下载落盘失败。
+    private static func safeFileName(_ name: String) -> String {
+        let forbidden = CharacterSet(charactersIn: #"\/:*?"<>|"#).union(.controlCharacters)
+        let cleaned = name.components(separatedBy: forbidden).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Untitled.epub" : cleaned
+    }
+
+    private func propfind(url: URL, credentials: WebDAVCredentials, depth: String) async throws -> Data {
+        var request = makeRequest(method: "PROPFIND", url: url, credentials: credentials)
+        request.setValue(depth, forHTTPHeaderField: "Depth")
+        request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Self.propfindBody
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw WebDAVLibraryError.unexpectedStatus(0) }
+        switch http.statusCode {
+        case 200, 207: return data
+        case 401, 403: throw WebDAVLibraryError.unauthorized
+        case 404: throw WebDAVLibraryError.notFound(url.lastPathComponent)
+        default: throw WebDAVLibraryError.unexpectedStatus(http.statusCode)
+        }
+    }
+
+    private func makeRequest(method: String, url: URL, credentials: WebDAVCredentials) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = method
+        let rawAuth = "\(credentials.username):\(credentials.password)"
+        request.setValue("Basic \(Data(rawAuth.utf8).base64EncodedString())", forHTTPHeaderField: "Authorization")
+        request.setValue("Legado-iOS/WebDAVLibrary", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+}

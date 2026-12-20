@@ -327,6 +327,13 @@ final class BookLibraryModel: ObservableObject {
         books.contains { $0.bookUrl == book.bookUrl }
     }
 
+    /// WebDAV 书库导入前按原始文件名去重，避免重复导入同一本书。
+    func containsLocalFile(named name: String) -> Bool {
+        books.contains { book in
+            book.origin == "local" && book.originName.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
     func pendingReadingProgress(for book: Book) -> BookProgress? {
         pendingProgress[book.bookUrl]
     }
@@ -1213,5 +1220,175 @@ final class BookLibraryModel: ObservableObject {
         let succeeded = await save.value
         if groupSaveGeneration == generation { groupSaveTask = nil }
         return succeeded
+    }
+}
+
+// MARK: - WebDAV 书库视图模型（扫描网盘目录 → 勾选 → 导入书架 → 点击阅读）
+
+/// 书库扫描设置独立于备份设置，密码复用 WebDAVKeychain 中已保存的密码。
+struct WebDAVLibrarySettings: Codable, Equatable, Sendable {
+    var serverURL = ""
+    var remoteDirectory = ""
+    var username = ""
+    var recursive = true
+}
+
+/// 书库按文件夹分组的结果（SwiftUI ForEach 需要对 Identifiable 类型用 key path，元组不支持）。
+struct WebDAVBookGroup: Identifiable {
+    let folder: String
+    let books: [WebDAVBookEntry]
+    var id: String { folder }
+}
+
+@MainActor
+final class WebDAVLibraryModel: ObservableObject {
+    static let shared = WebDAVLibraryModel()
+    private static let settingsKey = "webdavLibrarySettingsV1"
+
+    @Published var settings: WebDAVLibrarySettings
+    @Published var password: String
+    @Published private(set) var entries: [WebDAVBookEntry] = []
+    @Published private(set) var selectedIDs: Set<String> = []
+    @Published private(set) var isScanning = false
+    @Published private(set) var isImporting = false
+    @Published private(set) var progressText = ""
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var statusIsError = false
+
+    private let client = WebDAVLibraryClient()
+
+    init() {
+        if let raw = UserDefaults.standard.data(forKey: Self.settingsKey),
+           let decoded = try? JSONDecoder().decode(WebDAVLibrarySettings.self, from: raw) {
+            self.settings = decoded
+        } else {
+            self.settings = WebDAVLibrarySettings()
+        }
+        self.password = WebDAVKeychain.loadPassword()
+    }
+
+    var credentials: WebDAVCredentials {
+        WebDAVCredentials(
+            serverURL: settings.serverURL,
+            remoteDirectory: settings.remoteDirectory,
+            username: settings.username,
+            password: password
+        )
+    }
+
+    var isConfigured: Bool {
+        !settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !settings.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
+    }
+
+    /// 按书籍所在的父目录分组，便于网盘内“分门别类”展示书目。
+    var groupedEntries: [WebDAVBookGroup] {
+        func parentFolder(of entry: WebDAVBookEntry) -> String {
+            let parts = entry.relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            // 去掉最后一段（文件名），剩下的是父目录路径。
+            let folder = parts.dropLast().joined(separator: " / ")
+            return folder.isEmpty ? "根目录" : folder
+        }
+        let groups = Dictionary(grouping: entries, by: parentFolder)
+        return groups.map { WebDAVBookGroup(folder: $0.key,
+                                             books: $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+            .sorted { lhs, rhs in
+                if lhs.folder == "根目录" { return true }
+                if rhs.folder == "根目录" { return false }
+                return lhs.folder.localizedStandardCompare(rhs.folder) == .orderedAscending
+            }
+    }
+
+    @discardableResult
+    func persistConfiguration() -> Bool {
+        if !password.isEmpty {
+            do { try WebDAVKeychain.savePassword(password) }
+            catch { setError("无法保存 WebDAV 密码：\(error.localizedDescription)"); return false }
+        }
+        guard let data = try? JSONEncoder().encode(settings) else { return false }
+        UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        return true
+    }
+
+    func scan() async {
+        guard !isScanning else { return }
+        guard persistConfiguration() else { return }
+        guard isConfigured else {
+            setError("请先填写 WebDAV 地址、账号和密码")
+            return
+        }
+        isScanning = true
+        statusMessage = nil
+        progressText = "正在连接并扫描网盘目录…"
+        defer { isScanning = false; progressText = "" }
+        do {
+            let found = try await client.listBooks(credentials: credentials, recursive: settings.recursive)
+            entries = found
+            selectedIDs = Set(found.map(\.id))
+            if found.isEmpty {
+                setSuccess("扫描完成", detail: "该目录及其子目录中没有找到 epub / txt 书籍")
+            } else {
+                setSuccess("扫描完成", detail: "找到 \(found.count) 本书，已默认全选，可按需取消勾选")
+            }
+        } catch {
+            entries = []
+            setError(error.localizedDescription)
+        }
+    }
+
+    func toggle(_ entry: WebDAVBookEntry) {
+        if !selectedIDs.insert(entry.id).inserted { selectedIDs.remove(entry.id) }
+    }
+
+    func selectAll() { selectedIDs = Set(entries.map(\.id)) }
+    func selectNone() { selectedIDs.removeAll() }
+
+    /// 将勾选的书下载并导入书架；导入复用本地书路径，自动生成章节目录，点击即可阅读。
+    func importSelected(into library: BookLibraryModel) async {
+        guard !isImporting else { return }
+        let chosen = entries.filter { selectedIDs.contains($0.id) }
+        guard !chosen.isEmpty else { setError(WebDAVLibraryError.emptySelection.localizedDescription); return }
+
+        isImporting = true
+        statusMessage = nil
+        defer { isImporting = false; progressText = "" }
+
+        var imported = 0
+        var skipped = 0
+        var failures: [String] = []
+        let activeCredentials = credentials
+
+        for (index, entry) in chosen.enumerated() {
+            if Task.isCancelled { break }
+            progressText = "正在导入 \(index + 1)/\(chosen.count)：\(entry.name)"
+            do {
+                let downloaded = try await client.download(entry: entry, credentials: activeCredentials)
+                defer { try? FileManager.default.removeItem(at: downloaded) }
+                if library.containsLocalFile(named: entry.name) { skipped += 1; continue }
+                try await library.addLocalFile(at: downloaded)
+                imported += 1
+            } catch {
+                failures.append("\(entry.name)：\(error.localizedDescription)")
+            }
+        }
+
+        if failures.isEmpty {
+            var detail = "已导入 \(imported) 本"
+            if skipped > 0 { detail += "，跳过 \(skipped) 本重复书籍" }
+            setSuccess("导入完成", detail: detail)
+        } else {
+            setError("导入 \(imported) 本，失败 \(failures.count) 本：\n\(failures.prefix(3).joined(separator: "\n"))")
+        }
+    }
+
+    private func setSuccess(_ title: String, detail: String? = nil) {
+        statusIsError = false
+        statusMessage = detail.map { "\(title) · \($0)" } ?? title
+    }
+
+    private func setError(_ detail: String) {
+        statusIsError = true
+        statusMessage = detail
     }
 }

@@ -21,7 +21,7 @@ const INFOPLIST = path.join(ROOT, "App/Info.plist");
 
 const DEPLOY_TARGET = process.env.ios_DEPLOYMENT_TARGET || "16.6";
 const BUNDLE_ID = process.env.APP_BUNDLE_ID || "com.epiboly.legado";
-const MARKETING_VERSION = process.env.APP_VERSION || "0.1.26";
+const MARKETING_VERSION = process.env.APP_VERSION || "0.2.0";
 const BUILD_NUMBER = process.env.APP_BUILD || "1";
 
 function fail(msg) {
