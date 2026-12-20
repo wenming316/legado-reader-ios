@@ -2730,10 +2730,12 @@ struct WebDAVLibraryView: View {
                         .font(.subheadline)
 
                         ForEach(model.groupedEntries, id: \.folder) { group in
-                            Section(group.folder) {
+                            Section {
                                 ForEach(group.books) { entry in
                                     bookRow(entry)
                                 }
+                            } header: {
+                                Text(group.folder)
                             }
                         }
                     } header: {
@@ -2809,7 +2811,7 @@ struct WebDAVLibraryView: View {
     private var webdavConfigView: some View {
         ReadingNavigationStack {
             List {
-                Section("WebDAV 服务器") {
+                Section {
                     TextField("服务器地址", text: $model.settings.serverURL)
                         .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
                     TextField("书库目录（可留空）", text: $model.settings.remoteDirectory)
@@ -2818,6 +2820,8 @@ struct WebDAVLibraryView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码 / 应用专用密码", text: $model.password)
                     Toggle("包含子目录（递归扫描）", isOn: $model.settings.recursive)
+                } header: {
+                    Text("WebDAV 服务器")
                 } footer: {
                     Text("示例：https://dav.jianguoyun.com/dav/ 或 http://192.168.1.10:5006/。密码保存在钥匙串，与云备份共用。")
                 }
