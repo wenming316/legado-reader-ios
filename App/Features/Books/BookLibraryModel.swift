@@ -1233,6 +1233,8 @@ struct WebDAVLibrarySettings: Codable, Equatable, Sendable {
     var recursive = true
     /// 信任自签 / 无效 HTTPS 证书（NAS 自签证书、IP 直连场景需打开）。
     var allowSelfSignedCerts = false
+    /// 书目排序方式（刷新/重新扫描后保留）。
+    var sortOrderRaw: Int = WebDAVSortOrder.name.rawValue
 }
 
 /// 书库按文件夹分组的结果（SwiftUI ForEach 需要对 Identifiable 类型用 key path，元组不支持）。
@@ -1240,6 +1242,21 @@ struct WebDAVBookGroup: Identifiable {
     let folder: String
     let books: [WebDAVBookEntry]
     var id: String { folder }
+}
+
+/// WebDAV 书目排序方式（刷新/重新扫描后仍生效）。
+enum WebDAVSortOrder: Int, CaseIterable, Identifiable, Sendable {
+    case name = 0, size, modified, path
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .name: "书名"
+        case .size: "文件大小"
+        case .modified: "修改时间"
+        case .path: "目录路径"
+        }
+    }
 }
 
 @MainActor
@@ -1287,7 +1304,41 @@ final class WebDAVLibraryModel: ObservableObject {
             && !password.isEmpty
     }
 
-    /// 按书籍所在的父目录分组，便于网盘内“分门别类”展示书目。
+    /// 当前书目排序方式。
+    var sortOrder: WebDAVSortOrder {
+        get { WebDAVSortOrder(rawValue: settings.sortOrderRaw) ?? .name }
+        set { settings.sortOrderRaw = newValue.rawValue }
+    }
+
+    /// 按指定方式排序；排序是稳定的次要键为书名，保证结果确定。
+    private func sorted(_ items: [WebDAVBookEntry], by order: WebDAVSortOrder) -> [WebDAVBookEntry] {
+        items.sorted { lhs, rhs in
+            switch order {
+            case .name:
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            case .size:
+                if lhs.sizeBytes != rhs.sizeBytes { return lhs.sizeBytes > rhs.sizeBytes }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            case .modified:
+                let l = lhs.lastModified ?? .distantPast
+                let r = rhs.lastModified ?? .distantPast
+                if l != r { return l > r }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            case .path:
+                if lhs.relativePath != rhs.relativePath { return lhs.relativePath < rhs.relativePath }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        }
+    }
+
+    /// 切换排序方式：立即对当前书目重排并持久化，刷新后可保留。
+    func setSortOrder(_ order: WebDAVSortOrder) {
+        sortOrder = order
+        entries = sorted(entries, by: order)
+        persistConfiguration()
+    }
+
+    /// 按书籍所在的父目录分组，组内按当前排序方式排列。
     var groupedEntries: [WebDAVBookGroup] {
         func parentFolder(of entry: WebDAVBookEntry) -> String {
             let parts = entry.relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
@@ -1296,8 +1347,7 @@ final class WebDAVLibraryModel: ObservableObject {
             return folder.isEmpty ? "根目录" : folder
         }
         let groups = Dictionary(grouping: entries, by: parentFolder)
-        return groups.map { WebDAVBookGroup(folder: $0.key,
-                                             books: $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+        return groups.map { WebDAVBookGroup(folder: $0.key, books: sorted($0.value, by: sortOrder)) }
             .sorted { lhs, rhs in
                 if lhs.folder == "根目录" { return true }
                 if rhs.folder == "根目录" { return false }
@@ -1329,7 +1379,8 @@ final class WebDAVLibraryModel: ObservableObject {
         defer { isScanning = false; progressText = "" }
         do {
             let found = try await client.listBooks(credentials: credentials, recursive: settings.recursive)
-            entries = found
+            // 扫描/刷新后按用户当前排序方式排列，排序选择持久生效。
+            entries = sorted(found, by: sortOrder)
             selectedIDs = Set(found.map(\.id))
             if found.isEmpty {
                 setSuccess("扫描完成", detail: "该目录及其子目录中没有找到 epub / txt 书籍")
@@ -1367,12 +1418,27 @@ final class WebDAVLibraryModel: ObservableObject {
         for (index, entry) in chosen.enumerated() {
             if Task.isCancelled { break }
             progressText = "正在导入 \(index + 1)/\(chosen.count)：\(entry.name)"
+            let downloaded = try? await client.download(entry: entry, credentials: activeCredentials)
+            guard let downloaded else {
+                failures.append("\(entry.name)：下载失败")
+                continue
+            }
+            defer { try? FileManager.default.removeItem(at: downloaded) }
+            if library.containsLocalFile(named: entry.name) { skipped += 1; continue }
             do {
-                let downloaded = try await client.download(entry: entry, credentials: activeCredentials)
-                defer { try? FileManager.default.removeItem(at: downloaded) }
-                if library.containsLocalFile(named: entry.name) { skipped += 1; continue }
-                try await library.addLocalFile(at: downloaded)
-                imported += 1
+                // 关键：先把文件复制进应用持久目录 LocalBooks，再建立书架记录。
+                // 不能直接 addLocalFile(at: 临时文件)，否则临时文件被清理后书即“丢失”。
+                let stored = try await library.localFiles.importFile(from: downloaded)
+                do {
+                    try await library.addLocalFile(at: stored)
+                    imported += 1
+                } catch {
+                    // 建记录失败时回退已复制的文件，避免留下孤儿文件。
+                    if let staged = try? await library.localFiles.stageRemoval(stored) {
+                        try? await library.localFiles.finishRemoval(staged)
+                    }
+                    throw error
+                }
             } catch {
                 failures.append("\(entry.name)：\(error.localizedDescription)")
             }

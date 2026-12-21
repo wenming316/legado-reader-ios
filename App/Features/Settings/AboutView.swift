@@ -100,6 +100,14 @@ private struct ReleaseNotesView: View {
 
     private let releases: [Release] = [
         Release(
+            version: "0.2.2", date: "2026-12-21", build: "44",
+            notes: [
+                "修复从 WebDAV 网盘导入的本地书提示“文件已丢失、无法打开”的问题：导入时先把书复制进应用持久目录再建立书架记录，避免临时文件被清理后失效。",
+                "WebDAV 书库书目新增排序：可按书名、文件大小、修改时间或目录路径排序，排序选择在刷新/重新扫描后依然保留。",
+                "之前已导入但提示丢失的书，可在「WebDAV 书库」重新扫描后再次导入（会自动跳过书架中已有的书）。"
+            ]
+        ),
+        Release(
             version: "0.2.1", date: "2026-12-21", build: "43",
             notes: [
                 "修复 WebDAV 书库连接自签证书 HTTPS 网盘（如 https://100.101.102.8:5006）时提示“服务器证书无效 / 可能伪装成服务器”无法连接的问题。",

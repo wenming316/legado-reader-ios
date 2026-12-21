@@ -2723,6 +2723,22 @@ struct WebDAVLibraryView: View {
                             Button("全选") { model.selectAll() }
                             Button("取消全选") { model.selectNone() }
                             Spacer()
+                            Menu {
+                                ForEach(WebDAVSortOrder.allCases) { order in
+                                    Button {
+                                        model.setSortOrder(order)
+                                    } label: {
+                                        Label(order.title, systemImage: model.sortOrder == order ? "checkmark" : "arrow.up.arrow.down")
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up.arrow.down")
+                                    Text(model.sortOrder.title)
+                                }
+                                .font(.caption)
+                            }
+                            .buttonStyle(.borderless)
                             Text("已选 \(model.selectedIDs.count)/\(model.entries.count)")
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
