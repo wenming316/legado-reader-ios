@@ -97,9 +97,16 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- ATS 例外（借鉴 QuillNote 沉淀 F1：自签证书 / 内网 IP 报 -1200 是 iOS ATS 底层拦截）。
+	     全局放行明文 HTTP，并专项放行本地网络，使 App 内可连接并修改任意 WebDAV 地址。
+	     自签 HTTPS 证书的信任仍由 WebDAVLibrarySessionDelegate 在 serverTrust 质询时处理。 -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>

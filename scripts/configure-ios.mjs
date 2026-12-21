@@ -6,7 +6,7 @@
  *   - Universal（iPhone + iPad + 折叠屏，TARGETED_DEVICE_FAMILY = 1,2）
  *   - 关闭自动签名（CI 无开发者账号；命令行用签名三件套覆盖）
  *   - Bundle ID / 版本号可覆盖（默认保留上游，自签可改）
- *   - ATS 任意加载（Info.plist 已有 NSAllowsArbitraryLoads，确保存在）
+ *   - ATS 完整例外（ArbitraryLoads + LocalNetworking + WebContent，幂等写入）
  *
  * 用法：node scripts/configure-ios.mjs
  */
@@ -21,7 +21,7 @@ const INFOPLIST = path.join(ROOT, "App/Info.plist");
 
 const DEPLOY_TARGET = process.env.ios_DEPLOYMENT_TARGET || "16.6";
 const BUNDLE_ID = process.env.APP_BUNDLE_ID || "com.epiboly.legado";
-const MARKETING_VERSION = process.env.APP_VERSION || "0.2.2";
+const MARKETING_VERSION = process.env.APP_VERSION || "0.2.3";
 const BUILD_NUMBER = process.env.APP_BUILD || "1";
 
 function fail(msg) {
@@ -68,15 +68,36 @@ if (fs.existsSync(PKGSWIFT)) {
   console.log("✓ Package.swift: .iOS(.v16)");
 }
 
-/* ---------- 3. Info.plist ATS 确保 ---------- */
+/* ---------- 3. Info.plist ATS 完整例外（幂等） ---------- */
+// 借鉴 QuillNote 沉淀 F1：自签证书 / 内网 IP 报 -1200 是 iOS ATS 底层拦截。
+// 无论上游 Info.plist 现状如何，统一重建为完整的 ATS 例外 dict，确保三个键都在：
+//   - NSAllowsArbitraryLoads          放行明文 HTTP（书源/内网 WebDAV）
+//   - NSAllowsLocalNetworking         放行本地网络（100.101.102.8 等内网 IP）
+//   - NSAllowsArbitraryLoadsInWebContent  WebView 内容任意加载
 if (fs.existsSync(INFOPLIST)) {
   let plist = fs.readFileSync(INFOPLIST, "utf8");
-  if (!/<key>NSAppTransportSecurity<\/key>/.test(plist)) {
-    const ats = `<key>NSAppTransportSecurity</key>\n\t<dict>\n\t\t<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>\n\t</dict>`;
-    plist = plist.replace("</dict>\n</plist>", "\t" + ats + "\n</dict>\n</plist>");
-    fs.writeFileSync(INFOPLIST, plist);
+  // 匹配已有的 NSAppTransportSecurity dict（含其下的所有子键），整体替换
+  const atsDict = `<key>NSAppTransportSecurity</key>
+\t<dict>
+\t\t<key>NSAllowsArbitraryLoads</key>
+\t\t<true/>
+\t\t<key>NSAllowsLocalNetworking</key>
+\t\t<true/>
+\t\t<key>NSAllowsArbitraryLoadsInWebContent</key>
+\t\t<true/>
+\t</dict>`;
+  const atsRe = /<key>NSAppTransportSecurity<\/key>\s*<dict>[\s\S]*?<\/dict>/;
+  if (atsRe.test(plist)) {
+    plist = plist.replace(atsRe, atsDict);
+  } else {
+    plist = plist.replace("</dict>\n</plist>", "\t" + atsDict + "\n</dict>\n</plist>");
   }
-  console.log("✓ Info.plist: ATS 任意加载已确保（WebDAV/书源 HTTP 场景）");
+  fs.writeFileSync(INFOPLIST, plist);
+  const ok = /<key>NSAllowsArbitraryLoads<\/key>\s*<true\/>/.test(plist)
+    && /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/.test(plist)
+    && /NSAllowsArbitraryLoadsInWebContent/.test(plist);
+  if (!ok) fail("Info.plist ATS 完整例外写入失败");
+  console.log("✓ Info.plist: ATS 完整例外已确保（明文 / 本地网络 / WebView）");
 }
 
 /* ---------- 4. 校验 ---------- */

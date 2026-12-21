@@ -100,6 +100,14 @@ private struct ReleaseNotesView: View {
 
     private let releases: [Release] = [
         Release(
+            version: "0.2.3", date: "2026-12-21", build: "45",
+            notes: [
+                "补全 App Transport Security（ATS）例外：在 Info.plist 增加本地网络（NSAllowsLocalNetworking）与 WebView 内容任意加载例外，解决 iOS 底层 ATS 拦截导致内网 IP / 自签地址“无法连接、可能伪装成服务器”的问题（借签 QuillNote 沉淀 F1）。",
+                "现在可在 App 内修改 WebDAV 服务器地址、端口并连接各类内网 / 局域网地址，扫描、导入、修改书库均不再被 ATS 拦截。",
+                "自签 HTTPS 证书的信任仍由「信任自签 HTTPS 证书」开关负责；公共 CA 证书无需开启。明文书源与本地网络加载由 ATS 例外放行。"
+            ]
+        ),
+        Release(
             version: "0.2.2", date: "2026-12-21", build: "44",
             notes: [
                 "修复从 WebDAV 网盘导入的本地书提示“文件已丢失、无法打开”的问题：导入时先把书复制进应用持久目录再建立书架记录，避免临时文件被清理后失效。",
