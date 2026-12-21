@@ -1231,6 +1231,8 @@ struct WebDAVLibrarySettings: Codable, Equatable, Sendable {
     var remoteDirectory = ""
     var username = ""
     var recursive = true
+    /// 信任自签 / 无效 HTTPS 证书（NAS 自签证书、IP 直连场景需打开）。
+    var allowSelfSignedCerts = false
 }
 
 /// 书库按文件夹分组的结果（SwiftUI ForEach 需要对 Identifiable 类型用 key path，元组不支持）。
@@ -1255,7 +1257,10 @@ final class WebDAVLibraryModel: ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published private(set) var statusIsError = false
 
-    private let client = WebDAVLibraryClient()
+    /// 每次访问都按当前「信任自签证书」开关构造，切换后即刻生效。
+    private var client: WebDAVLibraryClient {
+        WebDAVLibraryClient(allowSelfSigned: settings.allowSelfSignedCerts)
+    }
 
     init() {
         if let raw = UserDefaults.standard.data(forKey: Self.settingsKey),

@@ -713,6 +713,27 @@ enum WebDAVLibraryParser {
     }
 }
 
+/// 证书质询处理：开启「信任自签 HTTPS 证书」后，对 serverTrust 质询直接信任，
+/// 解决自签证书 / IP 地址证书被系统拒绝（"可能伪装成服务器"）的问题。
+/// 关闭时走系统默认验证，公共 CA 证书不受影响。
+private final class WebDAVLibrarySessionDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+    private let allowSelfSigned: Bool
+
+    init(allowSelfSigned: Bool) {
+        self.allowSelfSigned = allowSelfSigned
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if allowSelfSigned, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+}
+
 /// 独立的 WebDAV 书库客户端：扫描网盘目录（可递归子目录）生成书目，
 /// 并把选中的书下载到本地临时文件供 BookLibraryModel 导入书架。
 /// 备份/进度同步仍使用原有的 WebDAVClient，两者互不干扰。
@@ -730,8 +751,10 @@ struct WebDAVLibraryClient: Sendable {
 
     private let session: URLSession
 
-    init() {
-        session = URLSession(configuration: .ephemeral)
+    /// - Parameter allowSelfSigned: 是否信任自签 / 无效 HTTPS 证书（对应 UI 开关）。
+    init(allowSelfSigned: Bool = false) {
+        let delegate = WebDAVLibrarySessionDelegate(allowSelfSigned: allowSelfSigned)
+        session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
     }
 
     /// 扫描书库根目录，recursive=true 时递归所有子目录。

@@ -2820,10 +2820,24 @@ struct WebDAVLibraryView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码 / 应用专用密码", text: $model.password)
                     Toggle("包含子目录（递归扫描）", isOn: $model.settings.recursive)
+                    Toggle("信任自签 HTTPS 证书", isOn: $model.settings.allowSelfSignedCerts)
                 } header: {
                     Text("WebDAV 服务器")
                 } footer: {
-                    Text("示例：https://dav.jianguoyun.com/dav/ 或 http://192.168.1.10:5006/。密码保存在钥匙串，与云备份共用。")
+                    Text("示例：https://dav.jianguoyun.com/dav/ 或 http://192.168.1.10:5006/（HTTPS 端口 5006）。密码保存在钥匙串，与云备份共用。")
+                }
+                Section {
+                    Label("自签证书 / IP 直连连不上？", systemImage: "lock.shield")
+                    Text("若提示“服务器证书无效 / 可能伪装成服务器”，说明 NAS 用的是自签证书（如 https://100.101.102.8:5006），请打开上方「信任自签 HTTPS 证书」再扫描。公共 CA 证书不用开。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } header: {
+                    Text("证书问题")
+                }
+                Section {
+                    Text("极空间：WebDAV 根目录第一层是存储池名，书库目录需填 /存储池名/文件夹（如 /sata14_xxx/书库）；群晖 / 威联通：根目录即共享文件夹层，不要写 volume1。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } header: {
+                    Text("书库目录怎么填")
                 }
                 Section {
                     Button("保存并返回") {

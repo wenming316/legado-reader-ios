@@ -100,6 +100,14 @@ private struct ReleaseNotesView: View {
 
     private let releases: [Release] = [
         Release(
+            version: "0.2.1", date: "2026-12-21", build: "43",
+            notes: [
+                "修复 WebDAV 书库连接自签证书 HTTPS 网盘（如 https://100.101.102.8:5006）时提示“服务器证书无效 / 可能伪装成服务器”无法连接的问题。",
+                "书库服务器设置新增「信任自签 HTTPS 证书」开关：自签证书或 IP 直连时打开即可扫描；公共 CA 证书无需开启。",
+                "设置页补充书库目录填写说明（极空间需带存储池名、群晖/威联通不要写 volume1）。"
+            ]
+        ),
+        Release(
             version: "0.2.0", date: "2026-12-21", build: "42",
             notes: [
                 "新增 WebDAV 书库：在书架右上角菜单点「WebDAV 书库」，填写服务器地址、目录、账号和密码后即可扫描网盘。",
