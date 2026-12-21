@@ -1389,7 +1389,8 @@ final class WebDAVLibraryModel: ObservableObject {
             }
         } catch {
             entries = []
-            setError(error.localizedDescription)
+            // 借鉴 QuillNote 沉淀 F2：TLS/证书错误转成可操作中文步骤。
+            setError(WebDAVLibraryError.friendlyMessage(for: error))
         }
     }
 
@@ -1418,9 +1419,12 @@ final class WebDAVLibraryModel: ObservableObject {
         for (index, entry) in chosen.enumerated() {
             if Task.isCancelled { break }
             progressText = "正在导入 \(index + 1)/\(chosen.count)：\(entry.name)"
-            let downloaded = try? await client.download(entry: entry, credentials: activeCredentials)
-            guard let downloaded else {
-                failures.append("\(entry.name)：下载失败")
+            let downloaded: URL
+            do {
+                downloaded = try await client.download(entry: entry, credentials: activeCredentials)
+            } catch {
+                // 下载阶段的 TLS/证书错误同样给可操作中文文案。
+                failures.append("\(entry.name)：\(WebDAVLibraryError.friendlyMessage(for: error))")
                 continue
             }
             defer { try? FileManager.default.removeItem(at: downloaded) }
@@ -1440,7 +1444,7 @@ final class WebDAVLibraryModel: ObservableObject {
                     throw error
                 }
             } catch {
-                failures.append("\(entry.name)：\(error.localizedDescription)")
+                failures.append("\(entry.name)：\(WebDAVLibraryError.friendlyMessage(for: error))")
             }
         }
 

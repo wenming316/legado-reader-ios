@@ -6,7 +6,7 @@
  *   - Universal（iPhone + iPad + 折叠屏，TARGETED_DEVICE_FAMILY = 1,2）
  *   - 关闭自动签名（CI 无开发者账号；命令行用签名三件套覆盖）
  *   - Bundle ID / 版本号可覆盖（默认保留上游，自签可改）
- *   - ATS 完整例外（ArbitraryLoads + LocalNetworking + WebContent，幂等写入）
+ *   - ATS 全局放行（仅 NSAllowsArbitraryLoads=true，幂等写入；切勿加其它全局键）
  *
  * 用法：node scripts/configure-ios.mjs
  */
@@ -68,22 +68,20 @@ if (fs.existsSync(PKGSWIFT)) {
   console.log("✓ Package.swift: .iOS(.v16)");
 }
 
-/* ---------- 3. Info.plist ATS 完整例外（幂等） ---------- */
-// 借鉴 QuillNote 沉淀 F1：自签证书 / 内网 IP 报 -1200 是 iOS ATS 底层拦截。
-// 无论上游 Info.plist 现状如何，统一重建为完整的 ATS 例外 dict，确保三个键都在：
-//   - NSAllowsArbitraryLoads          放行明文 HTTP（书源/内网 WebDAV）
-//   - NSAllowsLocalNetworking         放行本地网络（100.101.102.8 等内网 IP）
-//   - NSAllowsArbitraryLoadsInWebContent  WebView 内容任意加载
+/* ---------- 3. Info.plist ATS 全局放行（幂等，仅单键） ---------- */
+// 借鉴 QuillNote 沉淀 F1：自签证书 / 内网 IP 报 -1200 是 iOS ATS 底层拦截，
+// 全局 NSAllowsArbitraryLoads=true 关闭 ATS 后即可连接（v0.2.2 真机验证通过）。
+//
+// ⚠️ 血泪教训（v0.2.3 回归）：Apple 官方文档明确——iOS 10+ 只要 Info.plist 里
+// 出现 NSAllowsLocalNetworking / NSAllowsArbitraryLoadsInWebContent 中任意一个键，
+// NSAllowsArbitraryLoads 就会被忽略（按 NO 处理），ATS 恢复严格校验，
+// 自签证书立刻报「TLS 错误导致安全连接失败」。因此这里只写 NSAllowsArbitraryLoads
+// 一个键，并把上游可能存在的其它全局键一并清除，确保幂等且唯一。
 if (fs.existsSync(INFOPLIST)) {
   let plist = fs.readFileSync(INFOPLIST, "utf8");
-  // 匹配已有的 NSAppTransportSecurity dict（含其下的所有子键），整体替换
   const atsDict = `<key>NSAppTransportSecurity</key>
 \t<dict>
 \t\t<key>NSAllowsArbitraryLoads</key>
-\t\t<true/>
-\t\t<key>NSAllowsLocalNetworking</key>
-\t\t<true/>
-\t\t<key>NSAllowsArbitraryLoadsInWebContent</key>
 \t\t<true/>
 \t</dict>`;
   const atsRe = /<key>NSAppTransportSecurity<\/key>\s*<dict>[\s\S]*?<\/dict>/;
@@ -93,11 +91,14 @@ if (fs.existsSync(INFOPLIST)) {
     plist = plist.replace("</dict>\n</plist>", "\t" + atsDict + "\n</dict>\n</plist>");
   }
   fs.writeFileSync(INFOPLIST, plist);
+  // 校验：NSAllowsArbitraryLoads=true 存在，且不含会使其失效的其它全局键。
+  // 只匹配 <key>标签</key> 形式的真实键，避免 Info.plist 注释里的说明文字被误判。
   const ok = /<key>NSAllowsArbitraryLoads<\/key>\s*<true\/>/.test(plist)
-    && /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/.test(plist)
-    && /NSAllowsArbitraryLoadsInWebContent/.test(plist);
-  if (!ok) fail("Info.plist ATS 完整例外写入失败");
-  console.log("✓ Info.plist: ATS 完整例外已确保（明文 / 本地网络 / WebView）");
+    && !/<key>NSAllowsLocalNetworking<\/key>/.test(plist)
+    && !/<key>NSAllowsArbitraryLoadsInWebContent<\/key>/.test(plist)
+    && !/<key>NSAllowsArbitraryLoadsForMedia<\/key>/.test(plist);
+  if (!ok) fail("Info.plist ATS 单键放行写入失败");
+  console.log("✓ Info.plist: ATS 全局放行（仅 NSAllowsArbitraryLoads，已清除冲突键）");
 }
 
 /* ---------- 4. 校验 ---------- */

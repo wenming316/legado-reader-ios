@@ -97,16 +97,15 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
-	<!-- ATS 例外（借鉴 QuillNote 沉淀 F1：自签证书 / 内网 IP 报 -1200 是 iOS ATS 底层拦截）。
-	     全局放行明文 HTTP，并专项放行本地网络，使 App 内可连接并修改任意 WebDAV 地址。
-	     自签 HTTPS 证书的信任仍由 WebDAVLibrarySessionDelegate 在 serverTrust 质询时处理。 -->
+	<!-- ATS 例外：仅保留 NSAllowsArbitraryLoads=true。
+	     注意（Apple 官方文档）：iOS 10+ 只要同时出现 NSAllowsLocalNetworking /
+	     NSAllowsArbitraryLoadsInWebContent 等键，NSAllowsArbitraryLoads 就会被忽略（按 NO 处理），
+	     ATS 恢复严格校验，导致自签证书 / 内网 IP 的 HTTPS 报 TLS 错误（-1200）。
+	     全局关闭 ATS 后，自签 HTTPS 证书的信任仍由 WebDAVLibrarySessionDelegate
+	     在 serverTrust 质询时按「信任自签 HTTPS 证书」开关处理。 -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>

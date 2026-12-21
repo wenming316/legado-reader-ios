@@ -100,11 +100,18 @@ private struct ReleaseNotesView: View {
 
     private let releases: [Release] = [
         Release(
+            version: "0.2.4", date: "2026-12-21", build: "46",
+            notes: [
+                "修复 v0.2.3 引入的连接回归：上一版在 Info.plist 同时加了 NSAllowsLocalNetworking / NSAllowsArbitraryLoadsInWebContent，按 Apple 规则这会让 NSAllowsArbitraryLoads 失效、ATS 恢复严格校验，导致自签证书报“TLS 错误导致安全连接失败”。本版回退为仅 NSAllowsArbitraryLoads=true，恢复连接。",
+                "TLS / 证书错误不再只显示系统英文提示：扫描或导入失败时给出可操作中文步骤（打开「信任自签 HTTPS 证书」、确认 HTTPS 端口 5006 / HTTP 5005、检查同网段或 VPN）。",
+                "构建脚本改为幂等清除冲突的 ATS 键，避免后续云端编译时配置被重新引入。"
+            ]
+        ),
+        Release(
             version: "0.2.3", date: "2026-12-21", build: "45",
             notes: [
-                "补全 App Transport Security（ATS）例外：在 Info.plist 增加本地网络（NSAllowsLocalNetworking）与 WebView 内容任意加载例外，解决 iOS 底层 ATS 拦截导致内网 IP / 自签地址“无法连接、可能伪装成服务器”的问题（借签 QuillNote 沉淀 F1）。",
-                "现在可在 App 内修改 WebDAV 服务器地址、端口并连接各类内网 / 局域网地址，扫描、导入、修改书库均不再被 ATS 拦截。",
-                "自签 HTTPS 证书的信任仍由「信任自签 HTTPS 证书」开关负责；公共 CA 证书无需开启。明文书源与本地网络加载由 ATS 例外放行。"
+                "【已知问题，请用 0.2.4 替代】本版尝试补全 ATS 例外，但新增的 NSAllowsLocalNetworking / NSAllowsArbitraryLoadsInWebContent 会使 NSAllowsArbitraryLoads 失效，反而导致自签证书连接报 TLS 错误。",
+                "问题已在 v0.2.4 修复，建议升级。"
             ]
         ),
         Release(

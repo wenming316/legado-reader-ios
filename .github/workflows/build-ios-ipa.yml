@@ -35,8 +35,8 @@ jobs:
         env:
           APP_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
           ios_DEPLOYMENT_TARGET: ${{ github.event.inputs.deployment_target || '16.6' }}
-          APP_VERSION: "0.2.3"
-          APP_BUILD: "45"
+          APP_VERSION: "0.2.4"
+          APP_BUILD: "46"
         run: node scripts/configure-ios.mjs
 
       # ---------- 2. 选择 Xcode ----------

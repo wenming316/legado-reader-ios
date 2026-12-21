@@ -578,6 +578,46 @@ enum WebDAVLibraryError: LocalizedError, Sendable {
     }
 }
 
+extension WebDAVLibraryError {
+    /// 把底层 URLSession/URLError 转成可操作的中文提示（借鉴 QuillNote 沉淀 F2：
+    /// 证书/TLS 错误码统一判定并给出中文步骤，不再只显示系统裸文案
+    /// "TLS 错误导致安全连接失败"）。
+    static func friendlyMessage(for error: Error) -> String {
+        if let lib = error as? WebDAVLibraryError { return lib.localizedDescription }
+        if error is CancellationError { return "已取消" }
+
+        // 递归收集错误链上的 code：TLS 错误常藏在 NSUnderlyingError 里。
+        let ns = error as NSError
+        var codes: [Int] = [ns.code]
+        var current = ns
+        for _ in 0..<6 {
+            guard let underlying = current.userInfo[NSUnderlyingErrorKey] as? NSError else { break }
+            codes.append(underlying.code)
+            current = underlying
+        }
+        let contains: (Int) -> Bool = { codes.contains($0) }
+
+        // 证书 / TLS 握手失败：-1200 安全连接失败、-1201~1205 证书无效/不受信任、
+        // -98xx 为 SecureTransport 底层 SSL 错误码。
+        let tlsCodes = [-1200, -1201, -1202, -1203, -1204, -1205, -1206,
+                        -9801, -9802, -9803, -9804, -9805, -9806, -9807, -9808,
+                        -9811, -9812, -9813, -9814, -9815, -9816, -9819, -9820, -9824]
+        if tlsCodes.contains(where: contains) {
+            return "HTTPS 证书校验失败（TLS 连接被拒绝）。请在「服务器设置」打开「信任自签 HTTPS 证书」后重试；若已打开仍失败，请确认用的是 HTTPS 端口（极空间 https 用 5006、http 用 5005），不要用 http 地址访问 https 端口。"
+        }
+        // 超时 / 连不上：地址、端口、同网段或防火墙问题。
+        if contains(-1001) || contains(-1008) {
+            return "连接超时，请检查服务器地址和端口是否正确、手机与 NAS 是否在同一网络（或 VPN 已连接）、NAS 防火墙是否放行。"
+        }
+        if contains(-1003) || contains(-1004) || contains(-1005) {
+            return "无法连接到服务器，请检查地址/端口是否正确，手机与 NAS 是否同网段（或 VPN 已连接）。"
+        }
+        if contains(-999) { return "已取消" }
+        // 兜底：保留系统文案，避免空提示。
+        return error.localizedDescription
+    }
+}
+
 /// Namespace 容错解析 WebDAV `PROPFIND` 的 `multistatus`，返回目录下所有
 /// 文件与子目录（兼容 D:/d:/DAV:/默认命名空间，覆盖坚果云、Nextcloud、
 /// ownCloud、AList、群晖、Caddy、Apache mod_dav 等）。
